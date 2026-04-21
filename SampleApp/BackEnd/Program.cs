@@ -42,29 +42,49 @@ app.MapPost("/users/login", (LoginRequest request, TransactionRepository reposit
 })
 .WithName("LoginUser");
 
-app.MapPost("/transactions/upload", async (string userName, IFormFile file, TransactionRepository repository) =>
+app.MapPost("/transactions/upload", async (string userName, IFormFileCollection files, TransactionRepository repository) =>
 {
     if (string.IsNullOrWhiteSpace(userName))
     {
         return Results.BadRequest("userName is required.");
     }
 
-    if (file is null || file.Length == 0)
+    if (files.Count == 0)
     {
-        return Results.BadRequest("CSV file is required.");
+        return Results.BadRequest("At least one CSV file is required.");
     }
 
-    try
+    var results = new List<UploadFileResult>();
+
+    // Process files in parallel for better performance
+    var tasks = files.Select(async file =>
     {
-        using var stream = file.OpenReadStream();
-        var transactions = ParseTransactions(stream);
-        repository.AddTransactions(userName.Trim(), file.FileName, transactions);
-        return Results.Ok(new UploadResult(transactions.Count));
-    }
-    catch (InvalidDataException ex)
-    {
-        return Results.BadRequest(ex.Message);
-    }
+        if (file.Length == 0)
+        {
+            return new UploadFileResult(file.FileName, false, 0, "File is empty.");
+        }
+
+        try
+        {
+            using var stream = file.OpenReadStream();
+            var transactions = ParseTransactions(stream);
+            repository.AddTransactions(userName.Trim(), file.FileName, transactions);
+            return new UploadFileResult(file.FileName, true, transactions.Count, null);
+        }
+        catch (InvalidDataException ex)
+        {
+            return new UploadFileResult(file.FileName, false, 0, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return new UploadFileResult(file.FileName, false, 0, $"Unexpected error: {ex.Message}");
+        }
+    });
+
+    var fileResults = await Task.WhenAll(tasks);
+    results.AddRange(fileResults);
+
+    return Results.Ok(new BulkUploadResult(results));
 })
 .WithName("UploadTransactions")
 .DisableAntiforgery();
@@ -122,7 +142,7 @@ static List<TransactionRecord> ParseTransactions(Stream csvStream)
     }
 
     var transactions = new List<TransactionRecord>();
-    var rowNumber = 1;
+    // Header has already been read and processed above, so we start processing data rows directly.
     while (!reader.EndOfStream)
     {
         var line = reader.ReadLine();
@@ -131,10 +151,8 @@ static List<TransactionRecord> ParseTransactions(Stream csvStream)
             continue;
         }
 
-        if (rowNumber++ <= 1)
-        {
-            continue;
-        }
+        // Removed the rowNumber check that was incorrectly skipping the first data row,
+        // since the header is handled separately before this loop.
 
         var columns = ParseCsvLine(line, delimiter);
         if (columns.Count <= Math.Max(descriptionIndex, Math.Max(amountIndex, categoryIndex)))
@@ -403,4 +421,6 @@ internal sealed class TransactionRepository
 internal record LoginRequest(string Name);
 internal record LoginResponse(string Name);
 internal record UploadResult(int ImportedCount);
+internal record UploadFileResult(string FileName, bool Success, int ImportedCount, string? ErrorMessage);
+internal record BulkUploadResult(IReadOnlyList<UploadFileResult> Results);
 internal record TransactionRecord(string? Date, string Description, decimal Amount, string Category);

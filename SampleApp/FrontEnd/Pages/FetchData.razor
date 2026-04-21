@@ -1,7 +1,9 @@
 ﻿@page "/"
 @using FrontEnd.Data
+@using FrontEnd.Data
 @using Microsoft.AspNetCore.Components.Forms
 @inject BudgetClient BudgetClient
+@using System.Linq
 
 <PageTitle>Financial Planner</PageTitle>
 
@@ -26,8 +28,22 @@ else
         <button class="btn btn-outline-secondary" @onclick="SignOut">Sign out</button>
     </div>
 
-    <h4>Upload statement CSV</h4>
-    <InputFile OnChange="UploadCsvAsync" accept=".csv,text/csv" />
+    <h4>Upload statement CSVs (bulk)</h4>
+    <InputFile OnChange="UploadCsvAsync" accept=".csv,text/csv" multiple />
+    @if (uploadResults.Any())
+    {
+        <div class="mt-2">
+            <h5>Upload Results:</h5>
+            <ul>
+                @foreach (var result in uploadResults)
+                {
+                    <li class="@(result.Success ? "text-success" : "text-danger")">
+                        @result.FileName: @(result.Success ? $"Imported {result.ImportedCount} transactions" : result.ErrorMessage)
+                    </li>
+                }
+            </ul>
+        </div>
+    }
     @if (!string.IsNullOrWhiteSpace(uploadMessage))
     {
         <p class="mt-2">@uploadMessage</p>
@@ -91,6 +107,7 @@ else
     private string? currentUser;
     private string? errorMessage;
     private string? uploadMessage;
+    private List<FrontEnd.Data.UploadFileResult> uploadResults = [];
     private string? searchTerm;
     private bool isBusy;
     private List<BudgetTransaction> transactions = [];
@@ -147,17 +164,21 @@ else
 
         errorMessage = null;
         uploadMessage = null;
+        uploadResults = [];
         isBusy = true;
 
         try
         {
-            var file = e.File;
-            var importedCount = await BudgetClient.UploadStatementAsync(currentUser, file);
-            uploadMessage = $"Imported {importedCount} transactions from {file.Name}.";
+            var result = await BudgetClient.UploadStatementsAsync(currentUser, e.GetMultipleFiles());
+            uploadResults = result.Results.ToList();
+            var totalImported = uploadResults.Where(r => r.Success).Sum(r => r.ImportedCount);
+            var failedCount = uploadResults.Count(r => !r.Success);
+            uploadMessage = $"Bulk upload complete: {totalImported} transactions imported from {uploadResults.Count - failedCount} files. {failedCount} files failed.";
             await LoadTransactionsAsync();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            errorMessage = ex.Message;
         }
         finally
         {
